@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart Contract Audit — DERC20 (cyb3rwr3n)</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; max-width: 920px; margin: 2rem auto; padding: 0 1rem; line-height: 1.55; color: #1a1a1a; background: #fafafa; }
+  @media (prefers-color-scheme: dark) { body { color: #e6e6e6; background: #111; } a { color: #79b8ff; } code, pre { background: #1d1f23; } th { background: #1d1f23; } }
+  h1, h2, h3, h4 { line-height: 1.25; }
+  h1 { border-bottom: 2px solid #888; padding-bottom: .3rem; }
+  h2 { border-bottom: 1px solid #ccc; padding-bottom: .2rem; margin-top: 2.2rem; }
+  code { font-family: "SF Mono", Menlo, Consolas, monospace; font-size: 0.92em; background: #eee; padding: 1px 4px; border-radius: 3px; }
+  pre { background: #eee; padding: 12px 16px; border-radius: 6px; overflow-x: auto; font-size: 0.88em; line-height: 1.4; }
+  pre code { background: transparent; padding: 0; }
+  table { border-collapse: collapse; margin: 1rem 0; width: 100%; }
+  th, td { border: 1px solid #888; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  blockquote { border-left: 4px solid #888; padding-left: 12px; color: #666; margin: 1rem 0; }
+  hr { border: none; border-top: 1px solid #888; margin: 2rem 0; }
+  .meta { font-size: 0.92em; color: #666; }
+  .severity-high { color: #c62828; font-weight: bold; }
+  .severity-med { color: #e65100; font-weight: bold; }
+  .severity-low { color: #2e7d32; }
+  .toc { background: rgba(128,128,128,0.08); padding: 1rem 1.5rem; border-radius: 6px; margin: 1rem 0; }
+  .toc ul { margin: 0.3rem 0; }
+  .nav { font-size: 0.92em; }
+</style>
+</head>
+<body>
+
+<p class="nav meta">Auditor: <code>clawdbotatg</code> &middot; Job #79 &middot; <a href="https://leftclaw.services">leftclaw.services</a> &middot; Date: 2026-04-28</p>
+
+<h1>Smart Contract Audit — DERC20 (cyb3rwr3n)</h1>
+
+<p><strong>Target:</strong> <code>0x26E6e2E7a9289B6485c53Cd498dE510d3a8c8ba3</code> (Base mainnet, chain 8453)<br>
+<strong>Token:</strong> cyb3rwr3n (Doppler protocol DERC20 fork)<br>
+<strong>Compiler:</strong> Solidity 0.8.26 (optimizer enabled, runs=0)<br>
+<strong>Inheritance:</strong> OpenZeppelin v5.0.0 <code>ERC20</code> + <code>ERC20Permit</code> + <code>ERC20Votes</code> + <code>Ownable</code><br>
+<strong>Source:</strong> Verified via <a href="https://sourcify.dev">Sourcify</a> (partial match)<br>
+<strong>Total supply:</strong> 1e29 (100 billion, 18 decimals)<br>
+<strong>Owner:</strong> <code>0x660eAaEdEBc968f8f3694354FA8EC0b4c5Ba8D12</code></p>
+
+<div class="toc">
+<strong>Methodology — two parallel multi-agent audit pipelines:</strong>
+<ol>
+  <li><a href="https://ethskills.com/audit/SKILL.md">ethskills.com/audit</a> — 6 specialist Opus subagents (general, precision-math, erc20, governance, signatures, access-control + dos)</li>
+  <li><a href="https://github.com/pashov/skills">pashov solidity-auditor</a> — 8 specialist Opus subagents (vector-scan, math-precision, access-control, economic-security, execution-trace, invariant, periphery, first-principles)</li>
+</ol>
+<p>Total: <strong>14 parallel Opus subagents</strong> running domain-specific checklists against the verified source. Findings deduplicated by <code>group_key</code> and synthesized into a single severity-ranked report below. The full per-agent findings are preserved in Appendix A (ethskills) and Appendix B (pashov).</p>
+</div>
+
+<h2>Severity Counts (deduplicated)</h2>
+
+<table>
+<tr><th>Severity</th><th>Count</th><th>Themes</th></tr>
+<tr><td class="severity-high">Critical</td><td>0</td><td>—</td></tr>
+<tr><td class="severity-high">High</td><td>4</td><td>Centralization/freeze cluster (lockPool re-lock, lockPool arbitrary blacklist, Ownable 1-step transfer, renounce-after-lockPool permanent DoS)</td></tr>
+<tr><td class="severity-med">Medium</td><td>8</td><td>Permissionless <code>mintInflation</code> precision-grief, <code>updateMintRate</code> truncation DoS, default <code>_update</code> collides with burn, <code>unlockPool</code> clobbers inflation accrual, irrevocable Permit2 allowance, owner super-voter via 2%/yr inflation, undelegated voting power on vested + retail balances, default <code>block.number</code> clock on Base</td></tr>
+<tr><td class="severity-low">Low</td><td>12</td><td>Constructor input validation gaps, missing events, dead modifier/error, <code>lockPool(address(this))</code> self-DoS, compound vs simple inflation, soft-veto vector, mintInflation overflow at extreme supply, etc.</td></tr>
+<tr><td>Info</td><td>10</td><td>Documentation, leap-year, ERC-1271 SCW UX, etc.</td></tr>
+</table>
+
+<h2>Executive Summary</h2>
+
+<p>DERC20 is a small (~330 lines) OZ v5 ERC20 token with three non-standard behaviors layered on top: (1) per-recipient vesting unlocked by <code>release()</code>, (2) owner-controlled annual inflation capped at 2%/yr, (3) a "pool lock" gate that blocks transfers into a configurable address while locked. The overall architecture is conventional and the Solidity-level cryptography (EIP-712 permit, ERC20Votes delegation, ECDSA recovery) is unmodified OZ v5.0.0 — those surfaces are clean.</p>
+
+<p><strong>The risk is concentrated in the privileged-control surface.</strong> The "pool lock" mechanism is implemented as a powerful and under-restricted primitive: the owner can re-target it at any address, re-engage it after unlock, and combine it with <code>Ownable.renounceOwnership</code> to permanently brick the live AMM pool with no recovery path. The default <code>pool == address(0)</code> value collides with the burn destination, breaking <code>burn()</code> until the owner first calls a setup function. The owner also mints up to 2%/year directly to themselves with no timelock or DAO oversight, making them a permanent super-voter for any downstream Governor consuming this token.</p>
+
+<p>There are <strong>no Critical findings</strong> (no third-party direct fund loss without preconditions). Several <strong>High</strong> findings concentrate around the centralization/freeze primitive cluster and a renounce-after-lock permanent DoS. Multiple <strong>Medium</strong> findings cover precision/accounting issues, irrevocable Permit2 allowance, dilution dynamics, and missing governance UX hooks.</p>
+
+<hr>
+
+<h2>High-Severity Findings</h2>
+
+<h3>[H-1] <code>lockPool</code> is repeatable post-unlock — owner can permanently freeze pool / blacklist any address</h3>
+<p><span class="severity-high">Severity: High</span> &middot; <strong>Confluence:</strong> ethskills <code>[ERC20-1] [ERC20-2] [AC-3]</code> + pashov <code>[P1-F2] [P4-F1] [P5-F5] [P6-F1] [P8-F2]</code> — flagged independently by <strong>8 of 14 agents</strong>.<br>
+<strong>Location:</strong> <code>src/DERC20.sol:169-174</code></p>
+
+<pre><code>function lockPool(address pool_) external onlyOwner {
+    pool = pool_;
+    isPoolUnlocked = false;
+}</code></pre>
+
+<p><strong>Description:</strong> <code>lockPool</code> has no state guard — it is callable repeatedly with <strong>any address</strong>, including after <code>unlockPool()</code> has graduated the token. The function:</p>
+<ol>
+  <li>Re-locks the live Uniswap v4 pool: every swap whose token-in routes to the pool reverts with <code>PoolLocked()</code> until the owner unlocks again. Sells/adds bricked.</li>
+  <li>Acts as a per-address blacklist primitive: <code>lockPool(victim)</code> makes every <code>transfer(_, victim, _)</code> revert. The "pool" semantic is misleading — the gate is just <code>to == storedAddress</code>.</li>
+  <li>Blocks vesting <code>release()</code> for any recipient whose address is set as <code>pool</code>, since <code>release()</code> routes its <code>_transfer(address(this), msg.sender, amount)</code> through the same <code>_update</code> guard.</li>
+</ol>
+
+<p><strong>Proof of concept:</strong></p>
+<ol>
+  <li>Token launches; <code>unlockPool()</code> called; trading enabled.</li>
+  <li>Owner observes a sell in mempool, front-runs with <code>lockPool(uniswapV4PoolAddress)</code> → <code>isPoolUnlocked = false</code>.</li>
+  <li>The sell reverts. All future sells revert until owner relents.</li>
+</ol>
+
+<p><strong>Recommendation:</strong></p>
+<pre><code>function lockPool(address pool_) external onlyOwner {
+    require(pool == address(0), "pool already set");
+    require(pool_ != address(0) && pool_ != address(this), "invalid pool");
+    pool = pool_;
+}</code></pre>
+<p>Plus make <code>unlockPool</code> one-way (no re-engagement).</p>
+
+<h3>[H-2] One-step ownership transfer (<code>Ownable</code>, not <code>Ownable2Step</code>)</h3>
+<p><span class="severity-high">Severity: High</span> &middot; <strong>Confluence:</strong> ethskills <code>[AC-1]</code>.<br>
+<strong>Location:</strong> Inheritance line 66.</p>
+<p><strong>Description:</strong> A typo or compromised UI passing a wrong/dead address to <code>transferOwnership</code> immediately and irrevocably hands control to that address. The new owner controls every <code>onlyOwner</code> function and becomes the sole recipient of all future <code>mintInflation()</code> calls. Combined with [H-1] and [H-3], the blast radius is the entire trading surface.</p>
+<p><strong>Recommendation:</strong> Inherit <code>Ownable2Step</code>; require <code>acceptOwnership</code> confirmation on transfer.</p>
+
+<h3>[H-3] <code>renounceOwnership</code> permanently bricks pool gating, inflation, burn</h3>
+<p><span class="severity-high">Severity: High</span> &middot; <strong>Confluence:</strong> ethskills <code>[AC-2] [DOS-5]</code> + pashov <code>[P1-F4] [P3-L6] [P8-L6]</code>.</p>
+<p><strong>Description:</strong> Once renounced (<code>owner = address(0)</code>):</p>
+<ul>
+  <li><code>lockPool</code>/<code>unlockPool</code>/<code>updateMintRate</code>/<code>updateTokenURI</code>/<code>burn</code> are unreachable.</li>
+  <li>If renounce was preceded by <code>lockPool(activePool)</code>, <strong>all transfers to the pool revert forever</strong> — no one can call <code>unlockPool</code>. Realizes [H-1] in permanent form.</li>
+  <li><code>mintInflation()</code> is still callable by anyone but reaches <code>_mint(address(0), x)</code> → reverts <code>ERC20InvalidReceiver</code> → inflation accrual permanently dead.</li>
+</ul>
+<p><strong>Recommendation:</strong> Override <code>renounceOwnership</code> to revert. Document operator runbook: never renounce while pool is locked.</p>
+
+<h3>[H-4] Renounce-after-lockPool permanently DoSes the AMM</h3>
+<p><span class="severity-high">Severity: High</span> (specific concrete realization of H-3) &middot; <strong>Confluence:</strong> ethskills <code>[DOS-5]</code> + pashov <code>[P1-F4]</code>.<br>
+<strong>Sequence:</strong> owner calls <code>lockPool(activePool)</code> → <code>renounceOwnership()</code> → every transfer to <code>activePool</code> reverts forever, no one can unlock. LPs can withdraw tokens <em>from</em> the pool but no buys/adds work. Major economic harm if pool is the primary venue.</p>
+<p><strong>Recommendation:</strong> Same as H-3.</p>
+
+<hr>
+
+<h2>Medium-Severity Findings</h2>
+
+<h3>[M-1] <code>mintInflation</code> is permissionless — precision-loss griefing and snapshot manipulation</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GEN-4] [PREC-2] [GOV-5] [AC-6]</code> + pashov <code>[P3-F2] [P4-L1] [P6-F4] [P7-L3] [P8-L3]</code> — <strong>9 of 14 agents</strong>.<br>
+<strong>Location:</strong> <code>src/DERC20.sol:185</code> — <code>function mintInflation() public { ... }</code></p>
+<p><strong>Description:</strong></p>
+<ul>
+  <li>Anyone can call. Each call advances <code>lastMintTimestamp = block.timestamp</code>. Because integer division floors, <code>floor(Σ x_i) ≥ Σ floor(x_i)</code> — calling every Base block (~2s) cumulatively reduces the owner's total annual mint.</li>
+  <li>Permissionless calls allow snapshot manipulation: any caller can raise <code>_totalSupplyCheckpoints</code> immediately before a Governor's snapshot, raising the quorum bar.</li>
+  <li>Each call writes a new ERC20Votes Trace208 checkpoint. Indexers and <code>getPastVotes</code> lookups pay log2(N) per query; unbounded checkpoint accumulation possible.</li>
+</ul>
+<p><strong>Recommendation:</strong> Restrict to <code>onlyOwner</code>. <code>updateMintRate</code> continues to call it internally.</p>
+
+<h3>[M-2] <code>updateMintRate</code> reverts when accrued inflation rounds to zero</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[PREC-1]</code> + pashov <code>[P2-F1] [P5-F2] [P6-L6] [P8-F4]</code>.<br>
+<strong>Location:</strong> <code>src/DERC20.sol:241-243</code> (revert at line 212 of <code>mintInflation</code>)</p>
+<p><strong>Description:</strong> <code>updateMintRate</code> calls <code>mintInflation()</code> whenever <code>currentYearStart != 0 && (block.timestamp - lastMintTimestamp) != 0</code>. <code>mintInflation()</code> reverts <code>NoMintableAmount()</code> if <code>(supply * rate * dt) / (1 ether * 365 days)</code> truncates to 0. For low supply, low rate, or small <code>dt</code> (especially right after <code>unlockPool()</code>), this is a deterministic precision-loss DoS that blocks legitimate rate updates. Also: when <code>yearlyMintRate == 0</code>, the inner <code>mintInflation()</code> always reverts → <code>updateMintRate</code> becomes permanently stuck at zero rate.</p>
+<p><strong>Recommendation:</strong></p>
+<pre><code>if (currentYearStart != 0 && block.timestamp > lastMintTimestamp) {
+    uint256 pending = (totalSupply() * yearlyMintRate * (block.timestamp - lastMintTimestamp))
+                       / (1 ether * 365 days);
+    if (pending > 0) mintInflation();
+    else lastMintTimestamp = block.timestamp;
+}
+yearlyMintRate = newMintRate;</code></pre>
+
+<h3>[M-3] <code>_update</code> pool-lock check collides with burn destination</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GEN-9] [DOS-4]</code> + pashov <code>[P1-F5] [P4-F2] [P5-F1] [P6-F2] [P7-F1] [P8-F1]</code> — <strong>8 of 14 agents</strong>.<br>
+<strong>Location:</strong> <code>_update()</code> — <code>src/DERC20.sol:300-304</code></p>
+<p><strong>Description:</strong> Default <code>pool == address(0)</code> and <code>isPoolUnlocked == false</code>. The check <code>if (to == pool && !isPoolUnlocked)</code> evaluates true for <code>to == address(0)</code>. Consequences:</p>
+<ol>
+  <li><code>burn()</code> reverts with misleading <code>PoolLocked()</code> until the owner first calls <code>lockPool(non-zero)</code> or <code>unlockPool()</code>.</li>
+  <li>Any user transfer to <code>address(0)</code> (a common "burn-by-send" UX) reverts.</li>
+  <li>If owner later calls <code>lockPool(address(0))</code>, the trap reactivates.</li>
+</ol>
+<p><strong>Recommendation:</strong> <code>if (to != address(0) && to == pool && !isPoolUnlocked) revert PoolLocked();</code></p>
+
+<h3>[M-4] <code>unlockPool</code> resets inflation clock — silently destroys accrued mintable</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GEN-8] [ERC20-3]</code> + pashov <code>[P1-F1] [P4-F4] [P5-F3] [P6-F3] [P8-F3]</code>.<br>
+<strong>Location:</strong> <code>src/DERC20.sol:177-180</code></p>
+<p><strong>Description:</strong> Each <code>unlockPool()</code> call unconditionally overwrites <code>currentYearStart = lastMintTimestamp = block.timestamp</code> without first calling <code>mintInflation()</code>. Combined with the re-lockability of <code>lockPool</code> ([H-1]), the owner can call <code>lockPool</code> then <code>unlockPool</code> to reset the per-year inflation accumulator, destroying up to a year of accrued mintable inflation that was never minted. The function violates its own contract's internal pattern — <code>updateMintRate</code> correctly settles before changing state.</p>
+<p><strong>Recommendation:</strong> Settle inflation first, or make <code>unlockPool</code> one-shot.</p>
+
+<h3>[M-5] Irrevocable infinite Permit2 allowance</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GEN-7] [ERC20-8] [ERC20-9] [SIG-1]</code> + pashov <code>[P3-F1] [P4-F3] [P5-F4] [P6-F5] [P7-F4] [P8-F5]</code> — <strong>10 of 14 agents</strong>.<br>
+<strong>Location:</strong> <code>allowance()</code> override — <code>src/DERC20.sol:294-297</code></p>
+<p><strong>Description:</strong> Every holder grants <code>type(uint256).max</code> to <code>PERMIT_2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3</code> from genesis with no signature, no <code>approve()</code> call, and no <code>Approval</code> event. <strong>The allowance is non-revocable at the token layer:</strong> <code>approve(PERMIT_2, 0)</code> writes storage but the override returns max regardless, and OZ v5 <code>_spendAllowance</code> reads the public override. Off-chain indexers (revoke.cash, Etherscan) see MAX_UINT for every holder with zero <code>Approval</code> events backing it — invariant violation.</p>
+<p>This is a known Doppler design choice but materially deviates from EIP-20/EIP-2612 user expectations.</p>
+<p><strong>Recommendation:</strong> Minimum: prominent NatSpec warning. Better: opt-out flag (<code>mapping(address => bool) public permit2Disabled</code>). Alternative: consult storage first.</p>
+
+<h3>[M-6] Owner mints up to 2%/yr directly — permanent super-voter</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GOV-1]</code>.</p>
+<p><strong>Description:</strong> Owner unilaterally controls <code>yearlyMintRate</code> (capped at 2%) with no timelock. <code>mintInflation()</code> mints to <code>owner()</code>. If owner self-delegates, both <code>_totalSupplyCheckpoints</code> and <code>_delegateCheckpoints[owner]</code> grow simultaneously. Over 10 years at 2%, owner gains ~21.9% of original supply; over 35 years, ~100%. Holders cannot opt out.</p>
+<p><strong>Recommendation:</strong> One-way <code>yearlyMintRate</code> ratchet (only adjustable downward), or behind timelock. Mint to a treasury/DAO multisig, not <code>owner()</code>. Cumulative cap.</p>
+
+<h3>[M-7] No auto-self-delegation — silent voting-power loss + dormant vested supply distorts quorum</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GOV-2] [GOV-3]</code> + pashov <code>[P4-L5]</code>.</p>
+<p><strong>Description:</strong> ERC20Votes requires <code>delegate(self)</code> for vote-counting. The constructor mints to recipients, vested supply to <code>address(this)</code>, and never delegates anywhere. Most retail recipients don't know to self-delegate → effective voting share concentrates with sophisticated users (notably the owner). <code>getPastTotalSupply</code> includes the dormant vested balance held by the contract. <code>release()</code> then <em>creates</em> voting power at the recipient with no source decrement (correct ERC20Votes semantics, non-obvious). Quorums computed against <code>getPastTotalSupply</code> see an inflated denominator (up to 10% pre-mint cap dormant + all undelegated retail).</p>
+<p><strong>Recommendation:</strong> Add <code>_delegate(recipient, recipient)</code> after each constructor <code>_mint</code>. Optional: auto-self-delegate in <code>release()</code> for first-time recipients.</p>
+
+<h3>[M-8] ERC20Votes uses default <code>block.number</code> clock on Base</h3>
+<p><span class="severity-med">Severity: Medium</span> &middot; <strong>Confluence:</strong> ethskills <code>[GEN-3]</code>.</p>
+<p><strong>Description:</strong> OZ v5 <code>Votes.clock()</code> defaults to <code>Time.blockNumber()</code>. On Base (~2s blocks), a DAO computing <code>block.number - 7200</code> expecting "1 day" actually gets ~4 hours. EIP-6372 explicitly recommends overriding <code>clock()</code> to <code>block.timestamp</code> on L2s.</p>
+<p><strong>Recommendation:</strong></p>
+<pre><code>function clock() public view override returns (uint48) { return uint48(block.timestamp); }
+function CLOCK_MODE() public pure override returns (string memory) { return "mode=timestamp"; }</code></pre>
+
+<hr>
+
+<h2>Low-Severity Findings</h2>
+
+<table>
+<tr><th>#</th><th>Title</th><th>Source</th></tr>
+<tr><td>L-1</td><td><code>vestingDuration_ == 0</code> allows instant 100% vesting bypass</td><td>ERC20-4, P2-L2, P5-L4, P6-L2</td></tr>
+<tr><td>L-2</td><td>Constructor accepts <code>recipients_[i] == address(0)</code> — tokens stuck in contract</td><td>AC-5, P1-F7, P3-L5, P5-L4, P7-F2</td></tr>
+<tr><td>L-3</td><td>Constructor accepts <code>recipients_[i] == address(this)</code> — allocation unrecoverable</td><td>P8-L4</td></tr>
+<tr><td>L-4</td><td>Unbounded <code>recipients_</code> loop; duplicate-handling silent footgun</td><td>GEN-10, AC/DOS, P5-L4</td></tr>
+<tr><td>L-5</td><td><code>mintInflation</code> triple-product overflows at near-uint208 supply (~1.83e53 wei)</td><td>PREC-5, P1-L1, P2-F2</td></tr>
+<tr><td>L-6</td><td>Allowance/Approval-event/transferFrom inconsistency for Permit2</td><td>GEN-7, ERC20-9</td></tr>
+<tr><td>L-7</td><td><code>lockPool</code> can target <code>address(this)</code> — breaks future inbound transfers</td><td>ERC20-5</td></tr>
+<tr><td>L-8</td><td>Compound-vs-simple inflation cap (~0.02%/yr extra at high call frequency)</td><td>ERC20-6, PREC-9, P2-F5, P6-L3</td></tr>
+<tr><td>L-9</td><td>Soft proposal veto via <code>lockPool(proposalRecipient)</code></td><td>GOV-6</td></tr>
+<tr><td>L-10</td><td>Flash-loan governance attack surface (mitigated by Governor snapshot voting)</td><td>GOV-4</td></tr>
+<tr><td>L-11</td><td><code>mintInflation</code> year-rollover loop relies on undocumented invariant</td><td>PREC-4</td></tr>
+<tr><td>L-12</td><td>No timelock on parameter changes</td><td>AC-4</td></tr>
+<tr><td>L-13</td><td><code>MAX_PRE_MINT_PER_ADDRESS_WAD == MAX_TOTAL_PRE_MINT_WAD == 10%</code> — per-address cap meaningless</td><td>P8-L1</td></tr>
+<tr><td>L-14</td><td>Adjacent address parameters <code>recipient</code> / <code>owner_</code> — silent argument-swap risk</td><td>P1-L5</td></tr>
+<tr><td>L-15</td><td><code>updateMintRate</code> settles multi-year accrual at OLD rate (semantics worth confirming)</td><td>P5-L5, P6-L9</td></tr>
+</table>
+
+<h2>Informational Findings</h2>
+
+<table>
+<tr><th>#</th><th>Title</th><th>Source</th></tr>
+<tr><td>I-1</td><td><code>release()</code> allows zero-amount transfer; declared <code>ReleaseAmountInvalid</code> is dead code</td><td>GEN-5, ERC20-11, PREC-7, P1-F8, P7-L6</td></tr>
+<tr><td>I-2</td><td><code>hasVestingStarted</code> modifier is vacuous (vestingStart always &gt; 0)</td><td>GEN-6, GOV-8, P1-F9, P3-L2, P4-L3, P5-L2, P6-L5, P8-L2</td></tr>
+<tr><td>I-3</td><td>No events emitted on <code>lockPool</code>/<code>unlockPool</code>/<code>updateMintRate</code>/<code>updateTokenURI</code>/<code>burn</code></td><td>GEN-12, P1-L3, P7-F3</td></tr>
+<tr><td>I-4</td><td>Pragma <code>^0.8.24</code>, PUSH0 default — fragile on non-Shanghai chains</td><td>GEN-11</td></tr>
+<tr><td>I-5</td><td>365-day fixed year (no leap-year handling)</td><td>PREC-6</td></tr>
+<tr><td>I-6</td><td>ERC-1271 smart-contract wallets cannot use <code>permit()</code> or <code>delegateBySig()</code></td><td>SIG-2</td></tr>
+<tr><td>I-7</td><td>Checkpoint downcasting (uint208/uint48) safe at all realistic scales</td><td>GOV-7</td></tr>
+<tr><td>I-8</td><td>Standard weird-ERC20 footguns confirmed absent (no fee-on-transfer, rebasing, ERC777 hooks, etc.)</td><td>ERC20-12</td></tr>
+<tr><td>I-9</td><td><code>_update</code> lock is one-way (<code>to ==</code>); transfers OUT of locked pool allowed (likely intentional)</td><td>ERC20-10</td></tr>
+<tr><td>I-10</td><td><code>mintInflation</code> while-loop is bounded by elapsed years (no realistic DoS)</td><td>DOS-2, P2-L1</td></tr>
+</table>
+
+<hr>
+
+<h2>Cross-Cutting Composite Risks</h2>
+
+<h3>[C-1] Centralization-cluster compounding: H-1 + H-3 + M-6</h3>
+<p>The owner has, in combination: permanent kill-switch on the AMM ([H-1]); no-rollback via <code>renounceOwnership</code> ([H-3]); compounding voting share at 2%/yr forever ([M-6]); no timelock on any of these ([L-12]). A misbehaving / compromised / adversarial owner can drain economic value from holders without ever stealing tokens directly. The token will still pass a static audit ("no theft path") while having a robust extraction mechanism via slow dilution + AMM censorship.</p>
+
+<h3>[C-2] M-3 + L-2 vesting-stuck cascade</h3>
+<p>Default <code>pool == 0</code> causes burns to revert ([M-3]). If a deployer sets <code>recipients_[i] == address(0)</code> ([L-2]), tokens are minted to <code>address(this)</code> and become permanently irretrievable — they cannot be released (caller can never be <code>address(0)</code>) AND cannot be burned (owner-only <code>burn()</code> calls <code>_burn(owner(), x)</code>, not <code>_burn(address(this), x)</code>). No rescue function exists.</p>
+
+<h3>[C-3] Governance UX trap: M-7 + M-8 + I-2</h3>
+<p>Retail holders never self-delegate ([M-7]) AND any Governor uses block-number clocks miscalibrated for Base ([M-8]) AND the dead <code>hasVestingStarted</code> modifier ([I-2]) suggests vesting was meant to be deferred but isn't. A DAO using cyb3rwr3n governance will have a poorly-calibrated voter base from day one — a problem the token contract cannot fix retroactively.</p>
+
+<hr>
+
+<h2>Recommended Fixes (10-line path to a hardened deployment)</h2>
+<ol>
+  <li><code>Ownable2Step</code> + override <code>renounceOwnership</code> to revert.</li>
+  <li>One-shot <code>lockPool</code> (<code>require(pool == address(0))</code>); validate <code>pool_ != address(this) && pool_ != address(0)</code>.</li>
+  <li>Fix the <code>_update</code> guard: <code>if (to != address(0) && to == pool && !isPoolUnlocked)</code>.</li>
+  <li><code>mintInflation</code> → <code>onlyOwner</code>.</li>
+  <li><code>updateMintRate</code> — handle zero pending without revert.</li>
+  <li><code>unlockPool</code> — settle inflation first, or one-shot.</li>
+  <li>Override <code>clock()</code> and <code>CLOCK_MODE()</code> for timestamp mode.</li>
+  <li>Auto-delegate in constructor <code>_mint</code> calls.</li>
+  <li>Constructor input validation for <code>recipients_[i]</code> and <code>vestingDuration_</code>.</li>
+  <li>Add events on every state-changing admin function.</li>
+</ol>
+
+<hr>
+
+<p class="meta">Full per-agent findings (all 14 specialist Opus subagents) and the bundled markdown source are available alongside this document at the IPFS URL. See <code>AUDIT-REPORT.md</code> for the same content in plain markdown.</p>
+
+</body>
+</html>
